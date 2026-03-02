@@ -137,6 +137,16 @@ void benchmark_end(void) {
 	free(benchmark_task);
 }
 
+void *realloc_zero(void *pBuffer, size_t oldSize, size_t newSize) {
+	void *pNew = realloc(pBuffer, newSize);
+	if (newSize > oldSize && pNew) {
+		size_t diff = newSize - oldSize;
+		void *pStart = ((char *)pNew) + oldSize;
+		memset(pStart, 0, diff);
+	}
+	return pNew;
+}
+
 char *implode(char const *glue, char **pieces) {
 	size_t total_len = 0U;
 	char **walk_pieces = pieces;

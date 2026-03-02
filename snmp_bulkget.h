@@ -84,8 +84,11 @@ typedef struct configuration_struct {
 	bool crit_on_down_flag;
 	bool get_aliases_flag;
 	bool match_aliases_flag;
+	bool match_aliases_only_flag;
 	bool get_names_flag;
 	bool print_all_flag;
+	bool regex_or;
+	bool exclude_regex_or;
 
 	char *community;
 	int bandwith;
@@ -103,6 +106,8 @@ typedef struct configuration_struct {
 	enum mode_enum mode; // hardware mode
 	char *prefix;
 	char *iface_regex;
+	char *if_regex;
+	char *if_exclude_regex;
 	unsigned long global_timeout;
 	char *exclude_list;
 	u64 speed;
@@ -112,6 +117,8 @@ typedef struct configuration_struct {
 	long pdu_max_repetitions;
 	regex_t re;
 	regex_t exclude_re;
+	regex_t if_re;
+	regex_t if_exclude_re;
 } config_t;
 
 /*

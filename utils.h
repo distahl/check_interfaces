@@ -5,6 +5,7 @@
 #endif
 
 #include <stdarg.h>
+#include <stddef.h>
 #include <stdio.h>
 
 #ifdef HAVE_POW
@@ -31,3 +32,4 @@ int gauge_to_si(u64, char **);
 void benchmark_start(char const *, ...);
 void benchmark_end(void);
 char *implode(char const *, char **);
+void *realloc_zero(void *pBuffer, size_t oldSize, size_t newSize);

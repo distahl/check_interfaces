@@ -97,12 +97,17 @@ sudo make install   ## optional
                             i.e do not consider a down interface to be critical
      -a|--aliases       retrieves the interface description
                             This alias does not always deliver useful information
-     -A|--match-aliases also test the Alias against the Regexes
+     -A|--match-aliases also test the Alias against the Regexes (--regex / --exclude-regex)
      -D|--debug-print   list administrative down interfaces in perfdata
      -N|--if-names      use ifName instead of ifDescr
         --timeout       sets the SNMP timeout (in ms)
      -m|--mode          special operating mode (default,cisco,nonbulk,bintec)
                             Workarounds for various hardware
+        --aliases-only  only test the Alias against the Regexes (--regex / --exclude-regex)
+        --if-regex      regexp matching only ifDescr/ifName (works also with --aliases-only)
+        --if-exclude-regex  negative regexp matching only ifDescr/ifName (works also with --aliases-only)
+        --regex-or      match both --regex and --if-regex in an OR operation (only one needs to match)
+        --exclude-regex-or  match both --exclude-regex and --if-exclude-regex in an OR operation
 
 
 ### Modes

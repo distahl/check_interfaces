@@ -141,6 +141,8 @@ int main(int argc, char *argv[]) {
 		.trimdescr = 0,
 		.prefix = 0,
 		.iface_regex = 0,
+		.if_regex = 0,
+		.if_exclude_regex = 0,
 		.global_timeout = DFLT_TIMEOUT,
 		.exclude_list = 0,
 		.speed = 0,
@@ -243,6 +245,7 @@ int main(int argc, char *argv[]) {
 	 * is necessary to work around buggy switches that lie about the ifNumber
 	 */
 
+	int loopCount = 0;
 	for (bool lastifflag = false; lastifflag != true;) {
 
 		/* build our request depending on the mode */
@@ -263,7 +266,7 @@ int main(int argc, char *argv[]) {
 		}
 
 #ifdef DEBUG
-		implode_result = implode(", ", oid_ifp + count);
+		implode_result = implode(", ", oid_ifp + loopCount);
 		benchmark_start("Send SNMP request for OIDs: %s", implode_result);
 #endif
 		/* send the request */
@@ -329,6 +332,26 @@ int main(int argc, char *argv[]) {
 				/* subsequent replies have no ifNumber */
 			}
 
+			/* SNMP ifNumber can be wrong; count interface entries in this response and realloc if needed */
+			int this_ifcount = 0;
+			for (netsnmp_variable_list *vars2 = response->variables; vars2; vars2 = vars2->next_variable) {
+				if ((vars2->name_length < OIDp[2].name_len) ||
+				    (memcmp(OIDp[2].name, vars2->name, (vars2->name_length - 1) * sizeof(oid))))
+					break;
+				if (vars2->type == ASN_OCTET_STR)
+					this_ifcount++;
+			}
+			if (this_ifcount > ifNumber) {
+				size_t newSize = (size_t)(this_ifcount * sizeof(struct ifStruct));
+				size_t oldSize = (size_t)(ifNumber * sizeof(struct ifStruct));
+				interfaces = realloc_zero(interfaces, oldSize, newSize);
+				oldperfdata = realloc_zero(oldperfdata, oldSize, newSize);
+#ifdef DEBUG
+				fprintf(stderr, "got %d additional interfaces\n", this_ifcount - ifNumber);
+#endif
+				ifNumber = this_ifcount;
+			}
+
 			for (; vars; vars = vars->next_variable) {
 				/*
 				 * if the next OID is shorter
@@ -389,7 +412,7 @@ int main(int argc, char *argv[]) {
 					ifNumber = count;
 				}
 #ifdef DEBUG
-				fprintf(stderr, "%d interfaces found\n", ifNumber);
+		fprintf(stderr, "%d interfaces found\n", ifNumber);
 #endif
 			}
 
@@ -411,6 +434,7 @@ int main(int argc, char *argv[]) {
 			}
 			exit(2);
 		}
+		loopCount++;
 		/*
 		 * Clean up:
 		 *   free the response.
@@ -433,7 +457,7 @@ int main(int argc, char *argv[]) {
 	 * desired interfaces.
 	 */
 
-	if (config.match_aliases_flag && config.iface_regex) {
+	if ((config.match_aliases_flag || config.match_aliases_only_flag) && (config.iface_regex || config.if_regex)) {
 		fetch_interface_aliases(&config, oid_aliasp, snmp_session, &session, interfaces, ifNumber);
 	}
 
@@ -444,11 +468,11 @@ int main(int argc, char *argv[]) {
 	 * be solved better (i.e. by putting it into a function) but it works this
 	 * way
 	 * :-) */
-	if (config.get_names_flag && config.iface_regex) {
+	if (config.get_names_flag && (config.iface_regex || config.if_regex)) {
 		fetch_interface_names(&config, oid_namesp, snmp_session, &session, interfaces, ifNumber);
 	}
 
-	if (config.iface_regex) {
+	if (config.iface_regex || config.if_regex) {
 		/*
 		 * a regex was given so we will go through our array
 		 * and try and match it with what we received
@@ -458,38 +482,73 @@ int main(int argc, char *argv[]) {
 
 		count = 0;
 		for (int i = 0; i < ifNumber; i++) {
-			/* When --if-name is set ignore descr in favor of name, else use old
-			 * behaviour */
-			if (config.get_names_flag) {
-				status = !regexec(&config.re, interfaces[i].name, (size_t)0, NULL, 0) ||
-						 (config.match_aliases_flag && !(regexec(&config.re, interfaces[i].alias, (size_t)0, NULL, 0)));
-			} else {
-				status = !regexec(&config.re, interfaces[i].descr, (size_t)0, NULL, 0) ||
-						 (config.match_aliases_flag && !(regexec(&config.re, interfaces[i].alias, (size_t)0, NULL, 0)));
-			}
-			status2 = 0;
-			if (status && config.exclude_list) {
-				if (config.get_names_flag) {
-					status2 = !regexec(&config.exclude_re, interfaces[i].name, (size_t)0, NULL, 0) ||
-							  (config.match_aliases_flag && !(regexec(&config.re, interfaces[i].alias, (size_t)0, NULL, 0)));
+			status = 1;
+			if (config.iface_regex) {
+				/* When --aliases-only is set check only alias */
+				if (config.match_aliases_only_flag) {
+					status = !regexec(&config.re, interfaces[i].alias, (size_t)0, NULL, 0);
+				} else if (config.get_names_flag) {
+					status = !regexec(&config.re, interfaces[i].name, (size_t)0, NULL, 0) ||
+							 (config.match_aliases_flag && !regexec(&config.re, interfaces[i].alias, (size_t)0, NULL, 0));
 				} else {
-					status2 = !regexec(&config.exclude_re, interfaces[i].descr, (size_t)0, NULL, 0) ||
-							  (config.match_aliases_flag && !(regexec(&config.exclude_re, interfaces[i].alias, (size_t)0, NULL, 0)));
+					status = !regexec(&config.re, interfaces[i].descr, (size_t)0, NULL, 0) ||
+							 (config.match_aliases_flag && !regexec(&config.re, interfaces[i].alias, (size_t)0, NULL, 0));
 				}
 			}
+
+			/* Try --if-regex, if needed */
+			if (config.if_regex && (!config.iface_regex || (status && !config.regex_or) || (!status && config.regex_or))) {
+				if (config.get_names_flag) {
+					status = !regexec(&config.if_re, interfaces[i].name, (size_t)0, NULL, 0);
+				} else {
+					status = !regexec(&config.if_re, interfaces[i].descr, (size_t)0, NULL, 0);
+				}
+			}
+
+			status2 = 0;
+			if (status && config.exclude_list) {
+				if (config.match_aliases_only_flag) {
+					status2 = !regexec(&config.exclude_re, interfaces[i].alias, (size_t)0, NULL, 0);
+				} else if (config.get_names_flag) {
+					status2 = !regexec(&config.exclude_re, interfaces[i].name, (size_t)0, NULL, 0) ||
+							  (config.match_aliases_flag && !regexec(&config.exclude_re, interfaces[i].alias, (size_t)0, NULL, 0));
+				} else {
+					status2 = !regexec(&config.exclude_re, interfaces[i].descr, (size_t)0, NULL, 0) ||
+							  (config.match_aliases_flag && !regexec(&config.exclude_re, interfaces[i].alias, (size_t)0, NULL, 0));
+				}
+			}
+
+			/* Try --if-exclude-regex, if needed */
+			if (config.if_exclude_regex && status &&
+				(!config.exclude_list || (!status2 && config.exclude_regex_or) || (status2 && !config.exclude_regex_or))) {
+				if (config.get_names_flag) {
+					status2 = !regexec(&config.if_exclude_re, interfaces[i].name, (size_t)0, NULL, 0);
+				} else {
+					status2 = !regexec(&config.if_exclude_re, interfaces[i].descr, (size_t)0, NULL, 0);
+				}
+			}
+
 			if (status && !status2) {
 				count++;
 #ifdef DEBUG
-				fprintf(stderr, "Interface %d (%s) matched\n", interfaces[i].index, interfaces[i].descr);
+				fprintf(stderr, "Interface %d - name=\"%s\", desc=\"%s\", alias=\"%s\" - matched\n",
+						interfaces[i].index, interfaces[i].name, interfaces[i].descr, interfaces[i].alias);
 #endif
 			} else {
 				interfaces[i].ignore = 1;
 			}
 		}
-		regfree(&config.re);
-
+		if (config.iface_regex) {
+			regfree(&config.re);
+		}
 		if (config.exclude_list) {
 			regfree(&config.exclude_re);
+		}
+		if (config.if_regex) {
+			regfree(&config.if_re);
+		}
+		if (config.if_exclude_regex) {
+			regfree(&config.if_exclude_re);
 		}
 
 		if (count) {
@@ -904,7 +963,7 @@ returncode_t print_output(struct configuration_struct *config, struct ifStruct *
 	}
 
 	printf(" %d interface%s found", ifNumber, (ifNumber == 1) ? "" : "s");
-	if (config->iface_regex) {
+	if (config->iface_regex || config->if_regex) {
 		printf(", of which %d matched the regex", number_of_matched_interfaces);
 	}
 
@@ -946,6 +1005,7 @@ bool fetch_interface_aliases(struct configuration_struct *config, char **oid_ali
 							 netsnmp_session *session, struct ifStruct *interfaces, int ifNumber) {
 	bool lastifflag = false;
 	int count = 0;
+	int loopCount = 0;
 	netsnmp_pdu *pdu;
 	struct OIDStruct lastOid;
 	netsnmp_pdu *response;
@@ -972,7 +1032,7 @@ bool fetch_interface_aliases(struct configuration_struct *config, char **oid_ali
 		}
 
 #ifdef DEBUG
-		implode_result = implode(", ", oid_aliasp + count);
+		implode_result = implode(", ", oid_aliasp + loopCount);
 		benchmark_start("Send SNMP request for OIDs: %s", implode_result);
 #endif
 		/* send the request */
@@ -1054,6 +1114,7 @@ bool fetch_interface_aliases(struct configuration_struct *config, char **oid_ali
 			}
 			exit(2);
 		}
+		loopCount++;
 		/*
 		 * Clean up:
 		 *   free the response.
@@ -1069,6 +1130,7 @@ bool fetch_interface_aliases(struct configuration_struct *config, char **oid_ali
 bool fetch_interface_names(struct configuration_struct *config, char **oid_namesp, netsnmp_session *snmp_session, netsnmp_session *session,
 						   struct ifStruct *interfaces, int ifNumber) {
 	bool lastifflag = false;
+	int loopCount = 0;
 	netsnmp_pdu *pdu;
 	struct OIDStruct lastOid;
 	netsnmp_pdu *response;
@@ -1098,7 +1160,7 @@ bool fetch_interface_names(struct configuration_struct *config, char **oid_names
 		}
 
 #ifdef DEBUG
-		implode_result = implode(", ", oid_namesp + count);
+		implode_result = implode(", ", oid_namesp + loopCount);
 		benchmark_start("Send SNMP request for OIDs: %s", implode_result);
 #endif
 		/* send the request */
@@ -1173,6 +1235,7 @@ bool fetch_interface_names(struct configuration_struct *config, char **oid_names
 			}
 			exit(2);
 		}
+		loopCount++;
 		/*
 		 * Clean up:
 		 *   free the response.
@@ -1188,7 +1251,12 @@ bool fetch_interface_names(struct configuration_struct *config, char **oid_names
 
 enum {
 	PORT_OPTION = CHAR_MAX + 1,
-	VERSION_OPTION = CHAR_MAX + 2
+	VERSION_OPTION = CHAR_MAX + 2,
+	ALIASES_ONLY_OPTION = 6,
+	IF_REGEX_OPTION = 7,
+	IF_EXCLUDE_REGEX_OPTION = 8,
+	REGEX_OR_OPTION = 9,
+	EXCLUDE_REGEX_OR_OPTION = 10
 };
 
 void parse_and_check_commandline(int argc, char **argv, struct configuration_struct *config) {
@@ -1231,6 +1299,11 @@ void parse_and_check_commandline(int argc, char **argv, struct configuration_str
 									   {"sleep", required_argument, NULL, 3},
 									   {"retries", required_argument, NULL, 4},
 									   {"max-repetitions", required_argument, NULL, 5},
+									   {"aliases-only", no_argument, NULL, ALIASES_ONLY_OPTION},
+									   {"if-regex", required_argument, NULL, IF_REGEX_OPTION},
+									   {"if-exclude-regex", required_argument, NULL, IF_EXCLUDE_REGEX_OPTION},
+									   {"regex-or", no_argument, NULL, REGEX_OR_OPTION},
+									   {"exclude-regex-or", no_argument, NULL, EXCLUDE_REGEX_OR_OPTION},
 									   {"version", no_argument, NULL, VERSION_OPTION},
 									   {NULL, 0, NULL, 0}};
 
@@ -1329,6 +1402,22 @@ void parse_and_check_commandline(int argc, char **argv, struct configuration_str
 		case 5:
 			config->pdu_max_repetitions = strtol(optarg, NULL, 10);
 			break;
+		case ALIASES_ONLY_OPTION:
+			config->get_aliases_flag = true;
+			config->match_aliases_only_flag = true;
+			break;
+		case IF_REGEX_OPTION:
+			config->if_regex = optarg;
+			break;
+		case IF_EXCLUDE_REGEX_OPTION:
+			config->if_exclude_regex = optarg;
+			break;
+		case REGEX_OR_OPTION:
+			config->regex_or = true;
+			break;
+		case EXCLUDE_REGEX_OR_OPTION:
+			config->exclude_regex_or = true;
+			break;
 		case VERSION_OPTION:
 			print_version();
 		case '?':
@@ -1369,6 +1458,10 @@ void parse_and_check_commandline(int argc, char **argv, struct configuration_str
 		config->iface_regex = ".*";
 	}
 
+	if (config->if_exclude_regex && !config->if_regex) {
+		config->if_regex = ".*";
+	}
+
 	/* get the start time */
 
 	/* parse the interfaces regex */
@@ -1376,14 +1469,29 @@ void parse_and_check_commandline(int argc, char **argv, struct configuration_str
 	if (config->iface_regex) {
 		status = regcomp(&config->re, config->iface_regex, REG_ICASE | REG_EXTENDED | REG_NOSUB);
 		if (status != 0) {
-			printf("Error creating regex\n");
+			printf("Error creating regex (--regex)\n");
 			exit(3);
 		}
 
 		if (config->exclude_list) {
 			status = regcomp(&config->exclude_re, config->exclude_list, REG_ICASE | REG_EXTENDED | REG_NOSUB);
 			if (status != 0) {
-				printf("Error creating exclusion regex\n");
+				printf("Error creating exclusion regex (--exclude-regex)\n");
+				exit(3);
+			}
+		}
+	}
+
+	if (config->if_regex) {
+		status = regcomp(&config->if_re, config->if_regex, REG_ICASE | REG_EXTENDED | REG_NOSUB);
+		if (status != 0) {
+			printf("Error creating interface regex (--if-regex)\n");
+			exit(3);
+		}
+		if (config->if_exclude_regex) {
+			status = regcomp(&config->if_exclude_re, config->if_exclude_regex, REG_ICASE | REG_EXTENDED | REG_NOSUB);
+			if (status != 0) {
+				printf("Error creating interface exclusion regex (--if-exclude-regex)\n");
 				exit(3);
 			}
 		}
@@ -1452,6 +1560,11 @@ int usage(char *progname) {
 	printf("    --retries\t\thow often to retry before giving up\n");
 	printf("    --max-repetitions\t\tsee "
 		   "<http://www.net-snmp.org/docs/man/snmpbulkwalk.html>\n");
+	printf("    --aliases-only\tmatch (--regex / --exclude-regex) only against aliases (Option -a automatically enabled)\n");
+	printf("    --if-regex\t\tregexp matching only ifDescr/ifName (works also with --aliases-only)\n");
+	printf("    --if-exclude-regex\tnegative regexp matching only ifDescr/ifName (works also with --aliases-only)\n");
+	printf("    --regex-or\t\tmatch both --regex and --if-regex in an OR operation (only one needs to match)\n");
+	printf("    --exclude-regex-or\tmatch both --exclude-regex and --if-exclude-regex in an OR operation\n");
 	printf("    --port\t\tPort (default 161)\n");
 	printf("    --version\t\tPrint program version\n");
 	printf("\n");
